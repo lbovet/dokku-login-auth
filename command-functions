@@ -664,7 +664,12 @@ cmd-login-auth-init() {
   dokku ports:set "$LOGIN_AUTH_AUTH_PORTAL_APP" http:80:9091 https:443:9091 >/dev/null
 
   mkdir -p "$config_root"
-  chown -R 1000:1000 "$(dirname "$config_root")" 2>/dev/null || true
+  # Repair ownership before anything reads the files: an earlier init (or a
+  # hand-run chown) may have left configuration.yml / users.yml owned by root
+  # or by the container UID, which locks the dokku user out of every later
+  # login-auth command. The setgid config dir lets either side create files
+  # that stay readable by the other.
+  fn-login-auth-fix-auth-config-perms "$config_root" "$config_file" "$users_file"
 
   # `storage:list` prints the mapping as `<host>:/container` on its own line,
   # so match the host path followed by the container target.
@@ -685,7 +690,7 @@ cmd-login-auth-init() {
       "JWT_SECRET=$jwt_secret" \
       "SESSION_SECRET=$session_secret" \
       "STORAGE_SECRET=$storage_secret" >"$config_file"
-    chmod 0600 "$config_file" 2>/dev/null || true
+    fn-login-auth-fix-auth-config-perms "$config_file"
     config_written="true"
     dokku_log_info1 "Wrote $config_file"
   else
@@ -694,7 +699,7 @@ cmd-login-auth-init() {
 
   if [[ ! -f "$users_file" ]]; then
     fn-login-auth-render-template "$LOGIN_AUTH_PLUGIN_DIR/templates/users.yml.template" >"$users_file"
-    chmod 0600 "$users_file" 2>/dev/null || true
+    fn-login-auth-fix-auth-config-perms "$users_file"
   fi
 
   dokku domains:set "$LOGIN_AUTH_AUTH_PORTAL_APP" "$auth_domain" >/dev/null

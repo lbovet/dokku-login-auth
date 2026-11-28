@@ -16,6 +16,10 @@ LOGIN_AUTH_NGINX_ROOT="/etc/nginx/login-auth"
 LOGIN_AUTH_GLOBAL_CONF="/etc/nginx/conf.d/00-login-auth-routing.conf"
 LOGIN_AUTH_GLOBAL_CONF_PLACEHOLDER="/etc/nginx/conf.d/00-login-auth-routing.conf"
 LOGIN_AUTH_AUTHELIA_IMAGE="authelia/authelia:4.39.28"
+# GID the Authelia image uses when started as a non-root user. The pinned image
+# defaults to PUID/PGID=0, but the plugin keeps its config group-readable by
+# this GID so a portal started with PUID/PGID=1000 can read it too.
+LOGIN_AUTH_AUTHELIA_GID="${LOGIN_AUTH_AUTHELIA_GID:-1000}"
 LOGIN_AUTH_YQ_VERSION="v4.54.1"
 LOGIN_AUTH_AUTH_PORTAL_APP="auth-portal"
 LOGIN_AUTH_MANAGED_HEADER="# Managed by dokku-login-auth. Do not edit manually."
@@ -126,6 +130,88 @@ fn-login-auth-config-root() {
   declare desc="authelia config directory (dokku storage mount)"
 
   printf '%s/data/storage/auth-portal/config' "$DOKKU_LIB_ROOT"
+}
+
+fn-login-auth-can-escalate() {
+  declare desc="check whether chown/chgrp can be run as root"
+
+  [[ "$(id -u)" == "0" ]] && return 0
+  command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1
+}
+
+fn-login-auth-escalated() {
+  declare desc="run a privilege-requiring command directly or through passwordless sudo"
+
+  if [[ "$(id -u)" == "0" ]]; then
+    "$@"
+  else
+    sudo -n "$@"
+  fi
+}
+
+fn-login-auth-config-owner() {
+  declare desc="host user that owns the plugin-managed auth-portal config"
+
+  if id dokku >/dev/null 2>&1; then
+    printf 'dokku'
+  else
+    id -un
+  fi
+}
+
+fn-login-auth-fix-auth-config-perms() {
+  declare desc="make auth-portal config writable by dokku and readable by the Authelia container"
+  local owner gid path group privileged="false"
+  local -a dirs=() files=()
+
+  [[ $# -gt 0 ]] || return 0
+  owner="$(fn-login-auth-config-owner)"
+  gid="$LOGIN_AUTH_AUTHELIA_GID"
+
+  for path in "$@"; do
+    [[ -e "$path" ]] || continue
+    if [[ -d "$path" ]]; then
+      dirs+=("$path")
+    else
+      files+=("$path")
+    fi
+  done
+  [[ ${#dirs[@]} -gt 0 || ${#files[@]} -gt 0 ]] || return 0
+
+  if fn-login-auth-can-escalate; then
+    privileged="true"
+    if [[ ${#dirs[@]} -gt 0 ]]; then
+      fn-login-auth-escalated chown "$owner:$gid" "${dirs[@]}" 2>/dev/null || true
+      # setgid so files written by either side inherit the container group
+      fn-login-auth-escalated chmod 2770 "${dirs[@]}" 2>/dev/null || true
+    fi
+    if [[ ${#files[@]} -gt 0 ]]; then
+      fn-login-auth-escalated chown "$owner:$gid" "${files[@]}" 2>/dev/null || true
+      fn-login-auth-escalated chmod 0640 "${files[@]}" 2>/dev/null || true
+    fi
+  else
+    # Unprivileged fallback: fix what the invoking user already owns and warn
+    # about the rest. Only root or passwordless sudo can reassign ownership.
+    for path in "${files[@]}"; do
+      chmod 0640 "$path" 2>/dev/null || true
+      chgrp "$gid" "$path" 2>/dev/null || true
+    done
+    for path in "${dirs[@]}"; do
+      chmod 2770 "$path" 2>/dev/null || true
+      chgrp "$gid" "$path" 2>/dev/null || true
+    done
+  fi
+
+  for path in "${files[@]}"; do
+    if [[ ! -r "$path" || ! -w "$path" ]]; then
+      dokku_log_warn "cannot make $path writable; re-run 'dokku login-auth:init' as root or with passwordless sudo"
+      continue
+    fi
+    group="$(stat -c '%g' "$path" 2>/dev/null || true)"
+    if [[ "$privileged" != "true" && -n "$group" && "$group" != "$gid" ]]; then
+      dokku_log_warn "could not set group $gid on $path; a portal running as PUID/PGID=$gid may not read it"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -596,6 +682,11 @@ fn-login-auth-sync-acl() {
   config_file="$(fn-login-auth-config-root)/configuration.yml"
   [[ -f "$config_file" ]] || return 0
 
+  # A previous init or a hand-run chown may have left the file owned by root or
+  # by the container UID; repair it before reading so every login-auth command
+  # keeps working as the dokku user.
+  fn-login-auth-fix-auth-config-perms "$config_file"
+
   fn-login-auth-require-yq
   parent="$(fn-login-auth-parent-domain)"
   if [[ -z "$parent" ]]; then
@@ -868,6 +959,7 @@ fn-login-auth-ensure-users-file() {
   if [[ ! -f "$file" ]]; then
     printf 'users: {}\n' >"$file"
   fi
+  fn-login-auth-fix-auth-config-perms "$file"
 }
 
 fn-login-auth-user-exists() {

@@ -20,6 +20,10 @@ setup() {
   # shellcheck source=/dev/null
   source "$REPO_ROOT/command-functions"
 
+  # Keep the suite root-free: pretend the Authelia container shares this
+  # user's gid, so the ownership helper can chgrp without privileges.
+  LOGIN_AUTH_AUTHELIA_GID="$(id -g)"
+
   LOGIN_AUTH_SERVICE_ROOT="$TMP/lib/services/login-auth"
   LOGIN_AUTH_GLOBAL_STATE_DIR="$LOGIN_AUTH_SERVICE_ROOT/_global"
   LOGIN_AUTH_GLOBAL_STATE_FILE="$LOGIN_AUTH_GLOBAL_STATE_DIR/state.json"

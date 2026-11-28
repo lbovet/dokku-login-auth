@@ -245,3 +245,16 @@ login_auth_rules() {
   run grep -nF 'auth.<PARENT_DOMAIN>' "$REPO_ROOT/templates/configuration.yml.template"
   [ "$status" -ne 0 ]
 }
+
+@test "acl regeneration repairs configuration.yml permissions before reading it" {
+  cmd-login-auth-init --parent-domain example.com
+  local config
+  config="$(login_auth_config_file)"
+  chmod 0600 "$config"
+
+  cmd-login-auth-enable-form app1
+
+  [ "$(stat -c '%a' "$config")" == "640" ]
+  [ "$(stat -c '%g' "$config")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+  [ "$(login_auth_rules | jq 'length')" -eq 2 ]
+}
