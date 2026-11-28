@@ -40,6 +40,8 @@ fn-login-auth-help-content() {
     login-auth:user-add <username> <password> [--group <group>]... [--displayname <name>] [--email <email>], Add a user
     login-auth:user-remove <username>, Remove a user (the built-in admin cannot be removed)
     login-auth:user-passwd <username> <new-password>, Change a user's password
+    login-auth:user-group-add <username> <group>, Add an existing user to a group
+    login-auth:user-group-remove <username> <group>, Remove an existing user from a group
     login-auth:user-list, List users
     login-auth:report [<app>] [--format stdout|json], Show login-auth configuration
 help_content

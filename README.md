@@ -96,6 +96,8 @@ login-auth:remove-key <app> <key-name>
 login-auth:user-add <username> <password> [--group <group>]... [--displayname <name>] [--email <email>]
 login-auth:user-remove <username>
 login-auth:user-passwd <username> <new-password>
+login-auth:user-group-add <username> <group>
+login-auth:user-group-remove <username> <group>
 login-auth:user-list
 login-auth:report [<app>] [--format json]
 ```
@@ -122,6 +124,22 @@ Users live in Authelia's file backend (`users.yml`) and are managed with the
 `login-auth:user-*` subcommands. The built-in `admin` user is created by
 `login-auth:init` (see below), always has access to every form-protected app,
 and cannot be removed; `login-auth:user-list` marks it with `(built-in)`.
+
+Group membership can be changed without recreating a user:
+
+```bash
+dokku login-auth:user-group-add alice devs
+dokku login-auth:user-group-remove alice devs
+```
+
+The group name must use letters, digits, `.`, `_`, or `-`. Both commands are
+idempotent, keep the user's group list sorted and deduplicated, preserve the
+ownership and permissions of `users.yml`, and restart `auth-portal` only when
+membership actually changed. Removing the built-in `admin` user from the
+`admin` group is refused; every other group change on `admin` is allowed.
+Group changes only edit `users.yml`; they do not rewrite app allow lists or
+ACL rules, so an app that already references the group picks up the new
+membership on the next Authelia reload.
 
 ## Per-app access
 
