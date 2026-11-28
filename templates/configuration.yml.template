@@ -16,6 +16,13 @@ identity_validation:
     jwt_secret: '<JWT_SECRET>'
 
 authentication_backend:
+  # Let signed-in users change their password from the portal.
+  password_change:
+    disable: false
+  # Let users request a reset link from the login page. The filesystem
+  # notifier below records the message locally instead of sending email.
+  password_reset:
+    disable: false
   file:
     path: '/config/users.yml'
     password:
@@ -48,7 +55,6 @@ session:
   cookies:
     - domain: '<PARENT_DOMAIN>'
       authelia_url: 'https://<AUTH_DOMAIN>'
-      default_redirection_url: 'https://<AUTH_DOMAIN>'
       expiration: '1h'
       inactivity: '15m'
 

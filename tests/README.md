@@ -38,7 +38,9 @@ What it covers:
 - built-in `admin` lifecycle: creation on `init`, idempotency, print-once
   generated password, `--admin-password`, overwrite protection, removal
   refusal and `user-list` marking;
-- `login-auth:init` idempotency and secret preservation;
+- `login-auth:init` idempotency and secret preservation, password
+  change/reset toggles and filesystem notifier, in-place config backfill, and
+  image-pin redeploy detection;
 - `login-auth:report` text/JSON output;
 - Authelia ACL generation: form-only rules, implicit admin subject, domain
   resolution/global fallback, specificity ordering, no catch-all, secret and

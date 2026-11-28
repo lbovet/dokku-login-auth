@@ -22,7 +22,7 @@ load test_helper
 }
 
 @test "authelia image pin is explicit and frozen" {
-  [ "$LOGIN_AUTH_AUTHELIA_IMAGE" == "authelia/authelia:4.38.19" ]
+  [ "$LOGIN_AUTH_AUTHELIA_IMAGE" == "authelia/authelia:4.39.28" ]
   [[ "$LOGIN_AUTH_AUTHELIA_IMAGE" != *":latest"* ]]
 }
 
