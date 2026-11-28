@@ -50,6 +50,30 @@ This is the recommended path for existing portals, because
 `login-auth:init` preserves an existing `configuration.yml` (only `--force`
 rewrites it, and that rotates the JWT/session/storage secrets).
 
+### Password change and reset
+
+Authelia 4.39+ exposes both flows in the portal:
+
+- **Change password** — a signed-in user changes a known password from the
+  portal settings. Authelia requires an elevated session for this action.
+- **Reset password** — the "Reset password?" link on the login page starts the
+  identity-verification flow. The plugin configures the filesystem notifier, so
+  the reset message is written to
+  `/var/lib/dokku/data/storage/auth-portal/config/notification.txt` on the host
+  instead of being emailed. The user still needs an email address for the reset
+  flow (`login-auth:user-add … --email …`); it is used as the notification
+  recipient.
+
+The filesystem notifier is intended for local/single-host installs. Configure
+`notifier.smtp` instead of `notifier.filesystem` in `configuration.yml` for
+production email delivery.
+
+Existing installations pick this up by re-running `dokku login-auth:init`: it
+redeploys `auth-portal` from the new pinned image and backfills the
+`password_change` / `password_reset` / notifier options without rotating the
+JWT, session or storage secrets. `login-auth:user-passwd` remains available as
+the CLI fallback.
+
 ## Requirements
 
 - Dokku with its nginx-vhosts plugin (per-app `nginx.conf.d/` include).
@@ -72,12 +96,13 @@ Pinned dependencies (recorded here so upgrades are explicit; never use
 | Dependency | Pinned version | Notes |
 |---|---|---|
 | `mikefarah/yq` | `v4.54.1` | Installed by `install` from GitHub releases, SHA-256 verified. |
-| Authelia image | `authelia/authelia:4.38.19` | Deployed by `login-auth:init` as `auth-portal`. |
+| Authelia image | `authelia/authelia:4.39.28` | Deployed by `login-auth:init` as `auth-portal`. |
 
 To update a pin: bump the version and the corresponding SHA-256 in `install`
 (for `yq`), update the image tag in `functions` (for Authelia), and adjust this
 table. Re-run `dokku plugin:install` (or `login-auth:install`) after a `yq`
-bump.
+bump; run `dokku login-auth:init` after an Authelia image bump so existing
+installations are redeployed onto the new pin.
 
 ## Subcommands
 

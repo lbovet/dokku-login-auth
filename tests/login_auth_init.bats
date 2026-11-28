@@ -13,9 +13,61 @@ load test_helper
   grep -q "theme: 'auto'" "$config"
   grep -q "domain: 'example.com'" "$config"
   grep -q "authelia_url: 'https://auth.example.com'" "$config"
-  grep -q "default_redirection_url: 'https://auth.example.com'" "$config"
+  ! grep -q "default_redirection_url" "$config"
   grep -q '__placeholder__' "$users"
   grep -q 'disabled: true' "$users"
+}
+
+@test "init enables password change, password reset and the filesystem notifier" {
+  cmd-login-auth-init --parent-domain example.com
+
+  local config
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  [ "$(yq eval -r '.authentication_backend.password_change.disable' "$config")" == "false" ]
+  [ "$(yq eval -r '.authentication_backend.password_reset.disable' "$config")" == "false" ]
+  [ "$(yq eval -r '.notifier.filesystem.filename' "$config")" == "/config/notification.txt" ]
+  [ -n "$(yq eval -r '.identity_validation.reset_password.jwt_secret' "$config")" ]
+}
+
+@test "init backfills password options into an existing config without rotating secrets" {
+  cmd-login-auth-init --parent-domain example.com
+
+  local config jwt
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  jwt="$(yq eval -r '.identity_validation.reset_password.jwt_secret' "$config")"
+
+  yq eval -i 'del(.authentication_backend.password_change) | del(.authentication_backend.password_reset) | del(.notifier)' "$config"
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  [ "$(yq eval -r '.authentication_backend.password_change.disable' "$config")" == "false" ]
+  [ "$(yq eval -r '.authentication_backend.password_reset.disable' "$config")" == "false" ]
+  [ "$(yq eval -r '.notifier.filesystem.filename' "$config")" == "/config/notification.txt" ]
+  [ "$(yq eval -r '.identity_validation.reset_password.jwt_secret' "$config")" == "$jwt" ]
+}
+
+@test "init redeploys auth-portal only when the pinned image changes" {
+  docker() { return 0; }
+  dokku() {
+    if [[ "${1:-}" == "git:from-image" ]]; then
+      printf '%s\n' "${3:-}" >>"$TMP/deploys"
+    fi
+    _dokku_stub "$@"
+  }
+
+  cmd-login-auth-init --parent-domain example.com
+  [ "$(wc -l <"$TMP/deploys")" -eq 1 ]
+  [ "$(cat "$TMP/deploys")" == "$LOGIN_AUTH_AUTHELIA_IMAGE" ]
+
+  : >"$TMP/deploys"
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  [ ! -s "$TMP/deploys" ]
+
+  fn-login-auth-global-state-write "$(fn-login-auth-global-state-read | jq '.authelia_image = "authelia/authelia:4.38.19"')"
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/deploys")" == "$LOGIN_AUTH_AUTHELIA_IMAGE" ]
 }
 
 @test "init is idempotent and preserves secrets" {

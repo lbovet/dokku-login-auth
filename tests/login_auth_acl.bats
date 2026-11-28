@@ -201,7 +201,7 @@ login_auth_rules() {
   [ "$(printf '%s' "$rules" | jq -r '.[0].domain')" == "sso.example.com" ]
   printf '%s' "$rules" | jq -e '.[0].policy == "bypass"'
   printf '%s' "$rules" | jq -e '.[1].domain == ["app1.example.com"]'
-  [ "$(yq eval -r '.session.cookies[0].default_redirection_url' "$(login_auth_config_file)")" == "https://sso.example.com" ]
+  [ "$(yq eval -r '.session.cookies[0].default_redirection_url // ""' "$(login_auth_config_file)")" == "" ]
   [ "$(yq eval -r '.session.cookies[0].authelia_url' "$(login_auth_config_file)")" == "https://sso.example.com" ]
 }
 
@@ -215,7 +215,7 @@ login_auth_rules() {
   rules="$(login_auth_rules)"
   [ "$(printf '%s' "$rules" | jq -r '.[0].domain')" == "sso.example.com" ]
   [ "$(printf '%s' "$rules" | jq -r '.[1].subject | join(",")')" == "user:admin,user:alice" ]
-  [ "$(yq eval -r '.session.cookies[0].default_redirection_url' "$(login_auth_config_file)")" == "https://sso.example.com" ]
+  [ "$(yq eval -r '.session.cookies[0].default_redirection_url // ""' "$(login_auth_config_file)")" == "" ]
   [ "$(yq eval -r '.session.cookies[0].authelia_url' "$(login_auth_config_file)")" == "https://sso.example.com" ]
 }
 
@@ -236,7 +236,7 @@ login_auth_rules() {
   [ "$status" -eq 0 ]
   [ "$(yq eval -r '.access_control.rules[0].domain' "$config")" == "sso.example.com" ]
   [ "$(yq eval -r '.session.cookies[0].authelia_url' "$config")" == "https://sso.example.com" ]
-  [ "$(yq eval -r '.session.cookies[0].default_redirection_url' "$config")" == "https://sso.example.com" ]
+  [ "$(yq eval -r '.session.cookies[0].default_redirection_url // ""' "$config")" == "" ]
 }
 
 @test "the ACL generator has no hardcoded auth.<parent> portal domain" {

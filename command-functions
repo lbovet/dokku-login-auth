@@ -673,6 +673,7 @@ cmd-login-auth-init() {
       dokku_log_warn "could not mount storage; mount it manually: dokku storage:mount $LOGIN_AUTH_AUTH_PORTAL_APP $config_root:/config"
   fi
 
+  local config_written="false"
   if [[ ! -f "$config_file" ]] || [[ "$force" == "true" ]]; then
     local jwt_secret session_secret storage_secret
     jwt_secret="$(openssl rand -hex 32)"
@@ -685,6 +686,7 @@ cmd-login-auth-init() {
       "SESSION_SECRET=$session_secret" \
       "STORAGE_SECRET=$storage_secret" >"$config_file"
     chmod 0600 "$config_file" 2>/dev/null || true
+    config_written="true"
     dokku_log_info1 "Wrote $config_file"
   else
     dokku_log_info1 "Keeping existing $config_file (use --force to overwrite)"
@@ -696,6 +698,25 @@ cmd-login-auth-init() {
   fi
 
   dokku domains:set "$LOGIN_AUTH_AUTH_PORTAL_APP" "$auth_domain" >/dev/null
+
+  # Deploy the pinned image before backfilling options that only newer Authelia
+  # releases understand, so the running portal can validate the new config.
+  local previous_image
+  previous_image="$(fn-login-auth-global-state-read | jq -r '.authelia_image // empty')"
+  if ! fn-login-auth-auth-portal-deployed; then
+    dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE"
+  elif [[ "$previous_image" != "$LOGIN_AUTH_AUTHELIA_IMAGE" ]]; then
+    dokku_log_info1 "Updating auth-portal image to $LOGIN_AUTH_AUTHELIA_IMAGE..."
+    dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE"
+  fi
+
+  # Existing installations keep their configuration.yml and secrets; only the
+  # new feature toggles and the notifier are backfilled in place.
+  if [[ "$config_written" != "true" ]]; then
+    if ! fn-login-auth-ensure-auth-config-options "$config_file"; then
+      dokku_log_fail "failed to enable password change/reset in $config_file"
+    fi
+  fi
 
   # Record the parent domain before ACL generation: the generator needs it and
   # init must regenerate rules from any app state that already exists.
@@ -711,10 +732,10 @@ cmd-login-auth-init() {
     dokku_log_fail "failed to generate Authelia ACL rules; fix the reported problem and re-run login-auth:init"
   fi
 
+  # The image deploy may have started with the previous configuration, and the
+  # backfill/ACL edits must be loaded by the running portal.
   if fn-login-auth-auth-portal-deployed; then
     dokku ps:restart "$LOGIN_AUTH_AUTH_PORTAL_APP"
-  else
-    dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE"
   fi
 
   # SPEC §4.4.1: ensure the built-in admin user exists. Never overwrite existing
