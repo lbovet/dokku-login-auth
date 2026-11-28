@@ -33,6 +33,8 @@ What it covers:
 - cleanup when the last path is removed or an app is deleted;
 - API-key map add/remove/replace and value escaping;
 - user add/remove/passwd/list without leaking hashes;
+- group add/remove on existing users, including sorted/deduplicated groups,
+  idempotent no-ops, the `admin` group refusal, and restart-only-on-change;
 - built-in `admin` lifecycle: creation on `init`, idempotency, print-once
   generated password, `--admin-password`, overwrite protection, removal
   refusal and `user-list` marking;

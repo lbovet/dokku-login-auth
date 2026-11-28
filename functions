@@ -919,6 +919,74 @@ fn-login-auth-user-set-field() {
   env USER_NAME="$USERNAME" VALUE="$VALUE" yq eval -i ".users[strenv(USER_NAME)].${FIELD} = strenv(VALUE)" "$file"
 }
 
+fn-login-auth-user-group-mutate() {
+  declare desc="add or remove a group on an existing user, restarting only on change"
+  declare MODE="$1" USERNAME="$2" GROUP_NAME="$3"
+  local file before after tmp
+
+  fn-login-auth-require-yq
+  fn-login-auth-ensure-users-file
+  fn-login-auth-user-exists "$USERNAME" || \
+    dokku_log_fail "user '$USERNAME' does not exist"
+  fn-login-auth-valid-access-name "$GROUP_NAME" || \
+    dokku_log_fail "Invalid group name '$GROUP_NAME': use only letters, digits, '.', '_' and '-'"
+
+  # SPEC §4.4.1: the built-in admin keeps its conventional 'admin' group.
+  if [[ "$MODE" == "remove" && "$USERNAME" == "admin" && "$GROUP_NAME" == "admin" ]]; then
+    dokku_log_fail "the built-in 'admin' user cannot be removed from the 'admin' group"
+  fi
+
+  # Compare canonical JSON rather than raw bytes: yq formatting can churn even
+  # when the membership did not change, and a no-op must not restart Authelia.
+  file="$(fn-login-auth-users-file)"
+  before="$(fn-login-auth-yq eval -o=json -I=0 '.users' "$file" | jq -S -c .)"
+  tmp="$(mktemp)"
+  cp "$file" "$tmp"
+
+  if [[ "$MODE" == "add" ]]; then
+    if ! USER_NAME="$USERNAME" GROUP="$GROUP_NAME" fn-login-auth-yq eval -i '
+        .users[strenv(USER_NAME)].groups =
+          (((.users[strenv(USER_NAME)].groups // []) + [strenv(GROUP)]) | unique | sort)
+      ' "$tmp"; then
+      rm -f "$tmp"
+      dokku_log_fail "failed to update $file; group membership unchanged"
+    fi
+  else
+    if ! USER_NAME="$USERNAME" GROUP="$GROUP_NAME" fn-login-auth-yq eval -i '
+        .users[strenv(USER_NAME)].groups =
+          ((.users[strenv(USER_NAME)].groups // []) | map(select(. != strenv(GROUP))) | unique | sort)
+      ' "$tmp"; then
+      rm -f "$tmp"
+      dokku_log_fail "failed to update $file; group membership unchanged"
+    fi
+  fi
+
+  after="$(fn-login-auth-yq eval -o=json -I=0 '.users' "$tmp" | jq -S -c .)"
+  if [[ "$before" == "$after" ]]; then
+    rm -f "$tmp"
+    if [[ "$MODE" == "add" ]]; then
+      dokku_log_info1 "User '$USERNAME' is already in group '$GROUP_NAME'; nothing to do"
+    else
+      dokku_log_info1 "User '$USERNAME' is not in group '$GROUP_NAME'; nothing to do"
+    fi
+    return 0
+  fi
+
+  # Write into the existing file (instead of renaming over it) so its inode,
+  # ownership, and permissions are preserved (SPEC §4.3).
+  if ! cat "$tmp" >"$file"; then
+    rm -f "$tmp"
+    dokku_log_fail "failed to write $file; group membership unchanged"
+  fi
+  rm -f "$tmp"
+  fn-login-auth-restart-auth-portal
+  if [[ "$MODE" == "add" ]]; then
+    dokku_log_info1 "Added user '$USERNAME' to group '$GROUP_NAME'"
+  else
+    dokku_log_info1 "Removed user '$USERNAME' from group '$GROUP_NAME'"
+  fi
+}
+
 fn-login-auth-hash-password() {
   declare desc="generate an argon2id digest via the auth-portal container"
   declare PASSWORD="$1"

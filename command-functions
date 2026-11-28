@@ -461,6 +461,38 @@ cmd-login-auth-user-passwd() {
   dokku_log_info1 "Updated password for user '$username'"
 }
 
+cmd-login-auth-user-group-add() {
+  declare desc="add an existing user to a group"
+  declare cmd="login-auth:user-group-add"
+  [[ "$1" == "$cmd" ]] && shift 1
+
+  local username="${1:-}"
+  shift || true
+  local group="${1:-}"
+  shift || true
+  [[ -n "$username" ]] || dokku_log_fail "Missing username"
+  [[ -n "$group" ]] || dokku_log_fail "Missing group"
+  [[ $# -eq 0 ]] || dokku_log_fail "Unexpected argument: $1"
+
+  fn-login-auth-user-group-mutate add "$username" "$group"
+}
+
+cmd-login-auth-user-group-remove() {
+  declare desc="remove an existing user from a group"
+  declare cmd="login-auth:user-group-remove"
+  [[ "$1" == "$cmd" ]] && shift 1
+
+  local username="${1:-}"
+  shift || true
+  local group="${1:-}"
+  shift || true
+  [[ -n "$username" ]] || dokku_log_fail "Missing username"
+  [[ -n "$group" ]] || dokku_log_fail "Missing group"
+  [[ $# -eq 0 ]] || dokku_log_fail "Unexpected argument: $1"
+
+  fn-login-auth-user-group-mutate remove "$username" "$group"
+}
+
 cmd-login-auth-user-list() {
   declare desc="list users without exposing password hashes"
   declare cmd="login-auth:user-list"
