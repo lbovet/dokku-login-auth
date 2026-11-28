@@ -222,9 +222,22 @@ when the generated rules changed.
   and access state.
 - `/var/lib/dokku/services/login-auth/_global/state.json` — global settings
   (parent domain, pins).
+- `/var/lib/dokku/data/storage/auth-portal/config/` — Authelia config directory
+  (the storage mount). Owned `dokku:1000` with mode `2770` (setgid) so the
+  `dokku` user and the `auth-portal` container can both write; the setgid bit
+  keeps the container group on files created later by either side.
 - `/var/lib/dokku/data/storage/auth-portal/config/configuration.yml` —
   Authelia configuration, including the generated `access_control.rules`
   list (do not hand-edit the rules; the plugin rewrites them).
+- `/var/lib/dokku/data/storage/auth-portal/config/users.yml` — Authelia users.
+  Both YAML files are owned `dokku:1000` with mode `0640`: readable and
+  writable by `dokku` (which runs every `login-auth:*` command) and readable
+  by Authelia. The pinned image defaults to `PUID/PGID=0`, so root in the
+  container reads them either way; the group covers a portal started with
+  `PUID/PGID=1000`. Override the expected container GID with
+  `LOGIN_AUTH_AUTHELIA_GID` if you run the portal with a different `PGID`.
+  Re-running `login-auth:init` (as root or with passwordless sudo) repairs
+  ownership if the files were left owned by root or the container UID.
 - `/etc/nginx/login-auth/<app>/apikeys.map` — API-key value map (mode `0640`,
   owned `root:www-data`).
 

@@ -168,3 +168,36 @@ load test_helper
   [[ "$output" == *"--admin-password ignored"* ]]
   [ "$(yq eval -r '.users.admin.password' "$(fn-login-auth-users-file)")" == "first" ]
 }
+
+@test "init leaves auth config writable by dokku and readable by the container group" {
+  cmd-login-auth-init --parent-domain example.com
+
+  local dir config users
+  dir="$(fn-login-auth-config-root)"
+  config="$dir/configuration.yml"
+  users="$dir/users.yml"
+
+  # 0640 with the container gid: dokku writes, Authelia (PUID=0 or PUID=1000) reads.
+  [ "$(stat -c '%a' "$config")" == "640" ]
+  [ "$(stat -c '%a' "$users")" == "640" ]
+  [ "$(stat -c '%g' "$config")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+  [ "$(stat -c '%g' "$users")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+  # setgid keeps the container group on files created later by either side.
+  [ "$(stat -c '%a' "$dir")" == "2770" ]
+  [ "$(stat -c '%g' "$dir")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+}
+
+@test "init repairs a configuration.yml whose mode was tightened to 0600" {
+  cmd-login-auth-init --parent-domain example.com
+
+  local config before
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  before="$(cat "$config")"
+  chmod 0600 "$config"
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  [ "$(stat -c '%a' "$config")" == "640" ]
+  [ "$(stat -c '%g' "$config")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+  [ "$(cat "$config")" == "$before" ]
+}

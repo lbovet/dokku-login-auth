@@ -221,3 +221,15 @@ load test_helper
   cmd-login-auth-user-group-remove admin admins
   [ "$(yq eval -r '.users.admin.groups | join(",")' "$(fn-login-auth-users-file)")" == "admin" ]
 }
+
+@test "user commands keep users.yml group-readable for the container" {
+  cmd-login-auth-init --parent-domain example.com
+  local users
+  users="$(fn-login-auth-users-file)"
+  chmod 0600 "$users"
+
+  cmd-login-auth-user-add alice secret
+
+  [ "$(stat -c '%a' "$users")" == "640" ]
+  [ "$(stat -c '%g' "$users")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
+}
