@@ -201,3 +201,128 @@ load test_helper
   [ "$(stat -c '%g' "$config")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
   [ "$(cat "$config")" == "$before" ]
 }
+
+@test "init --force backs up the previous configuration" {
+  cmd-login-auth-init --parent-domain example.com
+  local config before backups
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  before="$(cat "$config")"
+
+  run cmd-login-auth-init --parent-domain example.com --force
+  [ "$status" -eq 0 ]
+  backups=("$config".bak-*)
+  [ "${#backups[@]}" -eq 1 ]
+  [ "$(cat "${backups[0]}")" == "$before" ]
+}
+
+@test "init --force refuses to rotate secrets while the Authelia database exists" {
+  cmd-login-auth-init --parent-domain example.com
+  local config db before
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  db="$(fn-login-auth-config-root)/db.sqlite3"
+  printf 'sqlite database' >"$db"
+  before="$(cat "$config")"
+
+  run cmd-login-auth-init --parent-domain example.com --force
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--rotate-secrets"* ]]
+  [ "$(cat "$config")" == "$before" ]
+}
+
+@test "init --force --rotate-secrets rotates secrets when the database exists" {
+  cmd-login-auth-init --parent-domain example.com
+  local config db before
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  db="$(fn-login-auth-config-root)/db.sqlite3"
+  printf 'sqlite database' >"$db"
+  before="$(cat "$config")"
+
+  run cmd-login-auth-init --parent-domain example.com --force --rotate-secrets
+  [ "$status" -eq 0 ]
+  [ "$(cat "$config")" != "$before" ]
+}
+
+@test "--rotate-secrets requires --force" {
+  run cmd-login-auth-init --parent-domain example.com --rotate-secrets
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--rotate-secrets requires --force"* ]]
+}
+
+@test "init tolerates a no-op image redeploy and records the pinned image" {
+  docker() { return 0; }
+  dokku() {
+    if [[ "${1:-}" == "git:from-image" ]]; then
+      printf ' !     No changes detected, skipping git commit\n'
+      return 1
+    fi
+    _dokku_stub "$@"
+  }
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  [ "$(fn-login-auth-global-state-read | jq -r '.authelia_image')" == "$LOGIN_AUTH_AUTHELIA_IMAGE" ]
+  [[ "$output" == *"already runs the pinned image"* ]]
+}
+
+@test "init runs auth-portal as the config owner to keep the config writable" {
+  local opts_file="$TMP/docker-options" expected_uid expected_gid
+  expected_uid="$(fn-login-auth-config-uid)"
+  expected_gid="$LOGIN_AUTH_AUTHELIA_GID"
+  dokku() {
+    if [[ "${1:-}" == "docker-options:add" ]]; then
+      printf '%s\n' "${4:-}" >>"$opts_file"
+    fi
+    _dokku_stub "$@"
+  }
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  grep -q -- "-e PUID=$expected_uid" "$opts_file"
+  grep -q -- "-e PGID=$expected_gid" "$opts_file"
+}
+
+@test "init replaces stale PUID/PGID deploy options" {
+  local opts_file="$TMP/docker-options" expected_uid expected_gid
+  expected_uid="$(fn-login-auth-config-uid)"
+  expected_gid="$LOGIN_AUTH_AUTHELIA_GID"
+  dokku() {
+    case "${1:-}" in
+      docker-options:report) printf '%s\n' "-e PGID=0 -e PUID=0" ;;
+      docker-options:add) printf 'add %s\n' "${4:-}" >>"$opts_file" ;;
+      docker-options:remove) printf 'remove %s\n' "${4:-}" >>"$opts_file" ;;
+      *) _dokku_stub "$@" ;;
+    esac
+  }
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -eq 0 ]
+  grep -q -- "remove -e PUID=0" "$opts_file"
+  grep -q -- "remove -e PGID=0" "$opts_file"
+  grep -q -- "add -e PUID=$expected_uid" "$opts_file"
+  grep -q -- "add -e PGID=$expected_gid" "$opts_file"
+}
+
+@test "init fails early with an actionable message when configuration.yml is not writable" {
+  cmd-login-auth-init --parent-domain example.com
+  local config
+  config="$(fn-login-auth-config-root)/configuration.yml"
+  fn-login-auth-fix-auth-config-perms() { :; }
+  chmod 000 "$config"
+
+  run cmd-login-auth-init --parent-domain example.com
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot write $config"* ]]
+  [[ "$output" == *"run 'dokku login-auth:init' as root or with passwordless sudo"* ]]
+  [[ "$output" != *"Permission denied"* ]]
+}
+
+@test "logging fallbacks define each missing logger independently" {
+  run env REPO_ROOT="$REPO_ROOT" bash -c '
+    dokku_log_info1() { :; }
+    source "$REPO_ROOT/functions"
+    command -v dokku_log_error >/dev/null
+    dokku_log_error "fallback-ok"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"fallback-ok"* ]]
+}

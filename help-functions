@@ -27,7 +27,7 @@ help_desc
 fn-login-auth-help-content() {
   declare desc="return help content"
   cat <<help_content
-    login-auth:init [--parent-domain <domain>] [--auth-subdomain <sub>] [--admin-password <password>] [--force], One-time setup of the auth-portal app (creates the built-in admin)
+    login-auth:init [--parent-domain <domain>] [--auth-subdomain <sub>] [--admin-password <password>] [--force] [--rotate-secrets], One-time setup of the auth-portal app (creates the built-in admin)
     login-auth:enable-form <app> [--path </prefix>] [--force], Protect an app/path with form login + SSO
     login-auth:disable-form <app> [--path </prefix>], Remove form protection for an app/path
     login-auth:enable-apikey <app> --path </prefix> [--force], Protect an app path with API keys

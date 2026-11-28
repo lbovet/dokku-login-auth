@@ -16,9 +16,9 @@ LOGIN_AUTH_NGINX_ROOT="/etc/nginx/login-auth"
 LOGIN_AUTH_GLOBAL_CONF="/etc/nginx/conf.d/00-login-auth-routing.conf"
 LOGIN_AUTH_GLOBAL_CONF_PLACEHOLDER="/etc/nginx/conf.d/00-login-auth-routing.conf"
 LOGIN_AUTH_AUTHELIA_IMAGE="authelia/authelia:4.39.28"
-# GID the Authelia image uses when started as a non-root user. The pinned image
-# defaults to PUID/PGID=0, but the plugin keeps its config group-readable by
-# this GID so a portal started with PUID/PGID=1000 can read it too.
+# GID the auth-portal container runs with. init adds
+# `PUID=<config owner uid>` and `PGID=<this GID>` to the deploy options so the
+# Authelia entrypoint no longer chowns the config back to root on restart.
 LOGIN_AUTH_AUTHELIA_GID="${LOGIN_AUTH_AUTHELIA_GID:-1000}"
 LOGIN_AUTH_YQ_VERSION="v4.54.1"
 LOGIN_AUTH_AUTH_PORTAL_APP="auth-portal"
@@ -27,14 +27,30 @@ LOGIN_AUTH_NO_UPSTREAM_MSG="auth-portal app not found or has no web upstream; de
 
 # ---------------------------------------------------------------------------
 # Logging fallbacks (only used when run outside of Dokku, e.g. in unit tests)
+#
+# Define each logger independently: some Dokku trigger contexts (notably
+# nginx-pre-reload) source only part of the core logging API, so gating the
+# whole block on dokku_log_info1 would leave dokku_log_error undefined.
 # ---------------------------------------------------------------------------
 if ! command -v dokku_log_info1 >/dev/null 2>&1; then
   dokku_log_info1() { echo "-----> $*"; }
+fi
+if ! command -v dokku_log_info2 >/dev/null 2>&1; then
   dokku_log_info2() { echo "=====> $*"; }
+fi
+if ! command -v dokku_log_info2_quiet >/dev/null 2>&1; then
   dokku_log_info2_quiet() { :; }
+fi
+if ! command -v dokku_log_verbose >/dev/null 2>&1; then
   dokku_log_verbose() { echo "       $*"; }
+fi
+if ! command -v dokku_log_warn >/dev/null 2>&1; then
   dokku_log_warn() { echo " !     $*" >&2; }
+fi
+if ! command -v dokku_log_error >/dev/null 2>&1; then
   dokku_log_error() { echo " !     $*" >&2; }
+fi
+if ! command -v dokku_log_fail >/dev/null 2>&1; then
   dokku_log_fail() {
     echo " !     $*" >&2
     exit 1
@@ -159,6 +175,49 @@ fn-login-auth-config-owner() {
   fi
 }
 
+fn-login-auth-config-uid() {
+  declare desc="uid of the host user that owns the auth-portal config"
+
+  id -u "$(fn-login-auth-config-owner)"
+}
+
+fn-login-auth-require-writable() {
+  declare desc="require a config path to be writable, logging an actionable error"
+  declare TARGET="$1"
+
+  [[ -e "$TARGET" ]] || return 0
+  [[ -w "$TARGET" ]] && return 0
+  dokku_log_error "cannot write $TARGET; run 'dokku login-auth:init' as root or with passwordless sudo"
+  return 1
+}
+
+fn-login-auth-restore-config-file() {
+  declare desc="restore a config backup in place, keeping it when the target is unwritable"
+  declare BACKUP="$1" TARGET="$2"
+
+  if [[ ! -w "$TARGET" ]]; then
+    dokku_log_warn "cannot restore $TARGET (not writable); backup kept at $BACKUP"
+    return 1
+  fi
+  if ! cat "$BACKUP" >"$TARGET"; then
+    dokku_log_warn "failed to restore $TARGET from $BACKUP"
+    return 1
+  fi
+  return 0
+}
+
+fn-login-auth-restore-after-failure() {
+  declare desc="restore a config backup after a failed write and report the outcome"
+  declare BACKUP="$1" TARGET="$2" MESSAGE="$3"
+
+  if fn-login-auth-restore-config-file "$BACKUP" "$TARGET"; then
+    rm -f "$BACKUP"
+    dokku_log_error "$MESSAGE; previous configuration restored"
+  else
+    dokku_log_error "$MESSAGE; restore failed, backup kept at $BACKUP"
+  fi
+}
+
 fn-login-auth-fix-auth-config-perms() {
   declare desc="make auth-portal config writable by dokku and readable by the Authelia container"
   local owner gid path group privileged="false"
@@ -192,13 +251,15 @@ fn-login-auth-fix-auth-config-perms() {
   else
     # Unprivileged fallback: fix what the invoking user already owns and warn
     # about the rest. Only root or passwordless sudo can reassign ownership.
+    # chgrp first: on Linux, a non-root chgrp clears setgid, so chmod must run
+    # last for the config directory to keep its setgid bit.
     for path in "${files[@]}"; do
-      chmod 0640 "$path" 2>/dev/null || true
       chgrp "$gid" "$path" 2>/dev/null || true
+      chmod 0640 "$path" 2>/dev/null || true
     done
     for path in "${dirs[@]}"; do
-      chmod 2770 "$path" 2>/dev/null || true
       chgrp "$gid" "$path" 2>/dev/null || true
+      chmod 2770 "$path" 2>/dev/null || true
     done
   fi
 
@@ -684,8 +745,10 @@ fn-login-auth-sync-acl() {
 
   # A previous init or a hand-run chown may have left the file owned by root or
   # by the container UID; repair it before reading so every login-auth command
-  # keeps working as the dokku user.
+  # keeps working as the dokku user. If that repair is impossible without
+  # escalation, fail before attempting any write.
   fn-login-auth-fix-auth-config-perms "$config_file"
+  fn-login-auth-require-writable "$config_file" || return 1
 
   fn-login-auth-require-yq
   parent="$(fn-login-auth-parent-domain)"
@@ -745,25 +808,22 @@ fn-login-auth-sync-acl() {
   # the Authelia container's 0600/UID-1000 ownership of configuration.yml is
   # preserved across regeneration.
   if ! cat "$tmp" >"$config_file"; then
-    cat "$backup" >"$config_file" 2>/dev/null || true
-    rm -f "$backup" "$tmp"
-    dokku_log_error "failed to write $config_file; previous configuration restored"
+    fn-login-auth-restore-after-failure "$backup" "$config_file" "failed to write $config_file"
+    rm -f "$tmp"
     return 1
   fi
 
   if ! fn-login-auth-validate-authelia-config; then
-    cat "$backup" >"$config_file" 2>/dev/null || true
-    rm -f "$backup" "$tmp"
-    dokku_log_error "Authelia rejected the generated configuration; previous configuration restored"
+    fn-login-auth-restore-after-failure "$backup" "$config_file" "Authelia rejected the generated configuration"
+    rm -f "$tmp"
     return 1
   fi
 
   LOGIN_AUTH_ACL_CHANGED="true"
   if [[ "$RESTART" == "true" ]] && fn-login-auth-auth-portal-deployed; then
     if ! fn-login-auth-restart-auth-portal; then
-      cat "$backup" >"$config_file" 2>/dev/null || true
-      rm -f "$backup" "$tmp"
-      dokku_log_error "failed to restart $LOGIN_AUTH_AUTH_PORTAL_APP; previous configuration restored"
+      fn-login-auth-restore-after-failure "$backup" "$config_file" "failed to restart $LOGIN_AUTH_AUTH_PORTAL_APP"
+      rm -f "$tmp"
       return 1
     fi
   fi
@@ -957,6 +1017,10 @@ fn-login-auth-ensure-users-file() {
   file="$(fn-login-auth-users-file)"
   mkdir -p "$(dirname "$file")"
   if [[ ! -f "$file" ]]; then
+    if [[ ! -w "$(dirname "$file")" ]]; then
+      dokku_log_error "cannot create $file; run 'dokku login-auth:init' as root or with passwordless sudo"
+      return 1
+    fi
     printf 'users: {}\n' >"$file"
   fi
   fn-login-auth-fix-auth-config-perms "$file"
@@ -1128,9 +1192,55 @@ fn-login-auth-has-headers-more() {
   return 1
 }
 
+fn-login-auth-ensure-auth-portal-user() {
+  declare desc="run auth-portal as the config owner so its entrypoint cannot chown the config to root"
+  local app="$LOGIN_AUTH_AUTH_PORTAL_APP" uid gid options stale
+  local -a existing=()
+
+  uid="$(fn-login-auth-config-uid)" || return 1
+  gid="$LOGIN_AUTH_AUTHELIA_GID"
+  options="$(dokku docker-options:report "$app" --docker-options-deploy 2>/dev/null || true)"
+  mapfile -t existing < <(printf '%s\n' "$options" | grep -oE -- '-e (PUID|PGID)=[^ ]+' || true)
+  if [[ ${#existing[@]} -eq 2 ]] &&
+    printf '%s\n' "${existing[@]}" | grep -qx -- "-e PUID=$uid" &&
+    printf '%s\n' "${existing[@]}" | grep -qx -- "-e PGID=$gid"; then
+    return 0
+  fi
+
+  # Drop stale PUID/PGID values first: Docker applies duplicate env options in
+  # order, so an old PUID=0 left after a manual change could otherwise win.
+  for stale in "${existing[@]}"; do
+    dokku docker-options:remove "$app" deploy "$stale" >/dev/null 2>&1 || true
+  done
+  if ! dokku docker-options:add "$app" deploy "-e PUID=$uid" >/dev/null ||
+    ! dokku docker-options:add "$app" deploy "-e PGID=$gid" >/dev/null; then
+    dokku_log_warn "could not set PUID=$uid/PGID=$gid on $app; the Authelia entrypoint may chown its config to root"
+    return 1
+  fi
+}
+
+fn-login-auth-deploy-auth-portal-image() {
+  declare desc="deploy the pinned Authelia image, tolerating a no-op redeploy"
+  local output rc
+
+  if output="$(dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [[ -n "$output" ]] && printf '%s\n' "$output"
+  [[ "$rc" -eq 0 ]] && return 0
+  if printf '%s' "$output" | grep -qi 'no changes detected'; then
+    dokku_log_info1 "auth-portal already runs the pinned image; continuing"
+    return 0
+  fi
+  return "$rc"
+}
+
 fn-login-auth-restart-auth-portal() {
   declare desc="restart auth-portal so user changes are reloaded"
 
+  fn-login-auth-ensure-auth-portal-user || true
   dokku ps:restart "$LOGIN_AUTH_AUTH_PORTAL_APP"
 }
 
@@ -1183,6 +1293,8 @@ fn-login-auth-ensure-auth-config-options() {
     return 0
   fi
 
+  fn-login-auth-require-writable "$CONFIG_FILE" || return 1
+
   backup="$(mktemp)"
   tmp="$(mktemp)"
   if ! cp -p "$CONFIG_FILE" "$backup" || ! cp -p "$CONFIG_FILE" "$tmp"; then
@@ -1218,16 +1330,14 @@ fn-login-auth-ensure-auth-config-options() {
 
   # Write in place so the existing ownership and mode are preserved.
   if ! cat "$tmp" >"$CONFIG_FILE"; then
-    cat "$backup" >"$CONFIG_FILE" 2>/dev/null || true
-    rm -f "$backup" "$tmp"
-    dokku_log_error "failed to write $CONFIG_FILE; previous configuration restored"
+    fn-login-auth-restore-after-failure "$backup" "$CONFIG_FILE" "failed to write $CONFIG_FILE"
+    rm -f "$tmp"
     return 1
   fi
 
   if ! fn-login-auth-validate-authelia-config; then
-    cat "$backup" >"$CONFIG_FILE" 2>/dev/null || true
-    rm -f "$backup" "$tmp"
-    dokku_log_error "Authelia rejected the backfilled configuration; previous configuration restored"
+    fn-login-auth-restore-after-failure "$backup" "$CONFIG_FILE" "Authelia rejected the backfilled configuration"
+    rm -f "$tmp"
     return 1
   fi
 

@@ -39,8 +39,11 @@ What it covers:
   generated password, `--admin-password`, overwrite protection, removal
   refusal and `user-list` marking;
 - `login-auth:init` idempotency and secret preservation, password
-  change/reset toggles and filesystem notifier, in-place config backfill, and
-  image-pin redeploy detection;
+  change/reset toggles and filesystem notifier, in-place config backfill,
+  image-pin redeploy detection (including no-op redeploys), timestamped
+  `--force` backups, refusal to rotate secrets while the Authelia database
+  exists unless `--rotate-secrets` is passed, and early actionable failures
+  for an unwritable config;
 - `login-auth:report` text/JSON output;
 - Authelia ACL generation: form-only rules, implicit admin subject, domain
   resolution/global fallback, specificity ordering, no catch-all, secret and

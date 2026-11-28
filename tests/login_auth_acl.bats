@@ -258,3 +258,16 @@ login_auth_rules() {
   [ "$(stat -c '%g' "$config")" == "$LOGIN_AUTH_AUTHELIA_GID" ]
   [ "$(login_auth_rules | jq 'length')" -eq 2 ]
 }
+
+@test "acl regeneration fails clearly before writing an unwritable configuration.yml" {
+  cmd-login-auth-init --parent-domain example.com
+  local config
+  config="$(login_auth_config_file)"
+  fn-login-auth-fix-auth-config-perms() { :; }
+  chmod 000 "$config"
+
+  run cmd-login-auth-enable-form app1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot write $config"* ]]
+  [[ "$output" != *"Permission denied"* ]]
+}
