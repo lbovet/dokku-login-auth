@@ -47,8 +47,12 @@ dokku config:set auth-portal AUTHELIA_THEME=auto   # or 'light' / 'dark'
 ```
 
 This is the recommended path for existing portals, because
-`login-auth:init` preserves an existing `configuration.yml` (only `--force`
-rewrites it, and that rotates the JWT/session/storage secrets).
+`login-auth:init` preserves an existing `configuration.yml`. `--force` rewrites
+it and rotates the JWT/session/storage secrets; it first saves a timestamped
+backup (`configuration.yml.bak-<UTC>`) and refuses to rotate
+`storage.encryption_key` while an Authelia database exists unless
+`--rotate-secrets` is also passed, because the existing database becomes
+unreadable.
 
 ### Password change and reset
 
@@ -108,7 +112,7 @@ installations are redeployed onto the new pin.
 
 ```
 login-auth:init [--parent-domain <domain>] [--auth-subdomain <sub>]
-                [--admin-password <password>] [--force]
+                [--admin-password <password>] [--force] [--rotate-secrets]
 login-auth:enable-form <app> [--path </prefix>] [--force]
 login-auth:disable-form <app> [--path </prefix>]
 login-auth:enable-apikey <app> --path </prefix> [--force]
@@ -232,12 +236,14 @@ when the generated rules changed.
 - `/var/lib/dokku/data/storage/auth-portal/config/users.yml` — Authelia users.
   Both YAML files are owned `dokku:1000` with mode `0640`: readable and
   writable by `dokku` (which runs every `login-auth:*` command) and readable
-  by Authelia. The pinned image defaults to `PUID/PGID=0`, so root in the
-  container reads them either way; the group covers a portal started with
-  `PUID/PGID=1000`. Override the expected container GID with
-  `LOGIN_AUTH_AUTHELIA_GID` if you run the portal with a different `PGID`.
-  Re-running `login-auth:init` (as root or with passwordless sudo) repairs
-  ownership if the files were left owned by root or the container UID.
+  by Authelia. `login-auth:init` adds `PUID=<dokku uid>` and
+  `PGID=<LOGIN_AUTH_AUTHELIA_GID>` to the auth-portal deploy options, so the
+  Authelia entrypoint chowns `/config` to a user that `dokku` still owns
+  instead of leaving it root-owned after a restart. Override the expected
+  container GID with `LOGIN_AUTH_AUTHELIA_GID` if you run the portal with a
+  different `PGID`. Re-running `login-auth:init` (as root or with passwordless
+  sudo) repairs ownership if the files were left owned by root or the
+  container UID.
 - `/etc/nginx/login-auth/<app>/apikeys.map` — API-key value map (mode `0640`,
   owned `root:www-data`).
 

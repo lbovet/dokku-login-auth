@@ -599,7 +599,7 @@ cmd-login-auth-init() {
   declare cmd="login-auth:init"
   [[ "$1" == "$cmd" ]] && shift 1
 
-  local parent_domain="" auth_subdomain="auth" force="false" admin_password=""
+  local parent_domain="" auth_subdomain="auth" force="false" rotate_secrets="false" admin_password=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-password)
@@ -631,11 +631,19 @@ cmd-login-auth-init() {
         force="true"
         shift
         ;;
+      --rotate-secrets)
+        rotate_secrets="true"
+        shift
+        ;;
       *)
         dokku_log_fail "Unknown option: $1"
         ;;
     esac
   done
+
+  if [[ "$rotate_secrets" == "true" && "$force" != "true" ]]; then
+    dokku_log_fail "--rotate-secrets requires --force"
+  fi
 
   fn-login-auth-ensure-dirs
 
@@ -671,11 +679,46 @@ cmd-login-auth-init() {
   # that stay readable by the other.
   fn-login-auth-fix-auth-config-perms "$config_root" "$config_file" "$users_file"
 
+  # Fail before any write when the existing config cannot be repaired without
+  # escalation. Continuing would leave the portal in a half-updated state and
+  # leak a raw shell "Permission denied" from a later redirection.
+  if [[ -f "$config_file" ]]; then
+    fn-login-auth-require-writable "$config_file" || return 1
+  elif [[ ! -w "$config_root" ]]; then
+    dokku_log_error "cannot create $config_file; run 'dokku login-auth:init' as root or with passwordless sudo"
+    return 1
+  fi
+  if [[ -f "$users_file" ]]; then
+    fn-login-auth-require-writable "$users_file" || return 1
+  fi
+
+  # The Authelia entrypoint chowns /config to PUID/PGID on startup. Run the
+  # portal as the config owner so a restart does not turn the config into
+  # root-owned files that the dokku user can no longer read or write.
+  fn-login-auth-ensure-auth-portal-user || true
+
   # `storage:list` prints the mapping as `<host>:/container` on its own line,
   # so match the host path followed by the container target.
   if ! dokku storage:list "$LOGIN_AUTH_AUTH_PORTAL_APP" 2>/dev/null | grep -qF "$config_root:/config"; then
     dokku storage:mount "$LOGIN_AUTH_AUTH_PORTAL_APP" "$config_root:/config" >/dev/null 2>&1 || \
       dokku_log_warn "could not mount storage; mount it manually: dokku storage:mount $LOGIN_AUTH_AUTH_PORTAL_APP $config_root:/config"
+  fi
+
+  local config_backup=""
+  if [[ -f "$config_file" && "$force" == "true" ]]; then
+    local backup_timestamp
+    backup_timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    config_backup="$config_file.bak-$backup_timestamp"
+    if ! cp -p "$config_file" "$config_backup"; then
+      dokku_log_fail "failed to back up $config_file before --force; refusing to rewrite it"
+    fi
+    dokku_log_info1 "Backed up $config_file to $config_backup"
+    if [[ -s "$config_root/db.sqlite3" ]]; then
+      if [[ "$rotate_secrets" != "true" ]]; then
+        dokku_log_fail "refusing to rotate storage.encryption_key while $config_root/db.sqlite3 exists; the database was encrypted with the current key. Re-run with --force --rotate-secrets to rotate secrets and invalidate the existing database, or restore $config_backup."
+      fi
+      dokku_log_warn "rotating storage.encryption_key will make $config_root/db.sqlite3 unreadable"
+    fi
   fi
 
   local config_written="false"
@@ -709,10 +752,12 @@ cmd-login-auth-init() {
   local previous_image
   previous_image="$(fn-login-auth-global-state-read | jq -r '.authelia_image // empty')"
   if ! fn-login-auth-auth-portal-deployed; then
-    dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE"
+    fn-login-auth-deploy-auth-portal-image || \
+      dokku_log_fail "failed to deploy $LOGIN_AUTH_AUTHELIA_IMAGE to $LOGIN_AUTH_AUTH_PORTAL_APP"
   elif [[ "$previous_image" != "$LOGIN_AUTH_AUTHELIA_IMAGE" ]]; then
     dokku_log_info1 "Updating auth-portal image to $LOGIN_AUTH_AUTHELIA_IMAGE..."
-    dokku git:from-image "$LOGIN_AUTH_AUTH_PORTAL_APP" "$LOGIN_AUTH_AUTHELIA_IMAGE"
+    fn-login-auth-deploy-auth-portal-image || \
+      dokku_log_fail "failed to deploy $LOGIN_AUTH_AUTHELIA_IMAGE to $LOGIN_AUTH_AUTH_PORTAL_APP"
   fi
 
   # Existing installations keep their configuration.yml and secrets; only the
@@ -741,6 +786,15 @@ cmd-login-auth-init() {
   # backfill/ACL edits must be loaded by the running portal.
   if fn-login-auth-auth-portal-deployed; then
     dokku ps:restart "$LOGIN_AUTH_AUTH_PORTAL_APP"
+    # The container may still chown its config to root if PUID/PGID could not
+    # be applied; fail with the actionable fix instead of a raw redirection
+    # error from the users-file write below. Re-apply the directory mode too,
+    # because the container entrypoint may have replaced the setgid bit.
+    fn-login-auth-fix-auth-config-perms "$config_root" "$config_file" "$users_file"
+    if ! fn-login-auth-require-writable "$config_file" ||
+      ! fn-login-auth-require-writable "$users_file"; then
+      return 1
+    fi
   fi
 
   # SPEC §4.4.1: ensure the built-in admin user exists. Never overwrite existing
